@@ -1,0 +1,67 @@
+# Full local stack: API + workers + Postgres + Redis + Jaeger + Prometheus.
+#   docker compose up --build
+x-app-env: &app-env
+  AWP_ENV: prod
+  AWP_STORE_BACKEND: postgres
+  AWP_QUEUE_BACKEND: redis
+  AWP_EVENTS_BACKEND: redis
+  AWP_DATABASE_URL: postgresql://awp:awp@postgres:5432/awp
+  AWP_REDIS_URL: redis://redis:6379/0
+  AWP_LLM_PROVIDER: ${AWP_LLM_PROVIDER:-demo}
+  AWP_CLAUDE_EFFORT: ${AWP_CLAUDE_EFFORT:-medium}
+  AWP_API_KEYS: ${AWP_API_KEYS:-dev-key:acme,dev-key-2:globex}
+  AWP_OTEL_ENABLED: "true"
+  AWP_OTEL_ENDPOINT: http://jaeger:4317
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+
+services:
+  api:
+    build: .
+    environment: *app-env
+    ports: ["8000:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  worker:
+    build: .
+    command: ["python", "-m", "app.worker"]
+    environment: *app-env
+    depends_on:
+      api: { condition: service_started }  # api applies DB migrations on start
+    deploy:
+      replicas: 2
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: awp
+      POSTGRES_PASSWORD: awp
+      POSTGRES_DB: awp
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U awp"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    ports: ["16686:16686"]
+
+  prometheus:
+    image: prom/prometheus:v3.0.1
+    volumes: ["./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+
+volumes:
+  pgdata:

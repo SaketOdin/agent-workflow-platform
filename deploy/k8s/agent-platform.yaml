@@ -1,0 +1,94 @@
+# Kubernetes manifests for the stateless tiers. Postgres and Redis are expected to be
+# managed services (e.g. RDS/Cloud SQL, ElastiCache/Memorystore with AOF enabled).
+apiVersion: v1
+kind: Namespace
+metadata: { name: awp }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: awp-config, namespace: awp }
+data:
+  AWP_ENV: prod
+  AWP_STORE_BACKEND: postgres
+  AWP_QUEUE_BACKEND: redis
+  AWP_EVENTS_BACKEND: redis
+  AWP_LLM_PROVIDER: claude
+  AWP_CLAUDE_EFFORT: medium
+  AWP_WORKER_CONCURRENCY: "8"
+  AWP_LEASE_TTL_SECONDS: "60"
+  AWP_QUEUE_CLAIM_IDLE_MS: "120000"
+  AWP_OTEL_ENABLED: "true"
+---
+# Secrets (AWP_DATABASE_URL, AWP_REDIS_URL, ANTHROPIC_API_KEY, AWP_API_KEYS) live in
+# `awp-secrets`, ideally synced from a secrets manager via External Secrets Operator.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: awp-api, namespace: awp }
+spec:
+  replicas: 3
+  selector: { matchLabels: { app: awp-api } }
+  template:
+    metadata:
+      labels: { app: awp-api }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8000" }
+    spec:
+      securityContext: { runAsNonRoot: true }
+      containers:
+        - name: api
+          image: ghcr.io/saketodin/agent-workflow-platform:latest
+          ports: [{ containerPort: 8000 }]
+          envFrom: [{ configMapRef: { name: awp-config } }, { secretRef: { name: awp-secrets } }]
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { cpu: "1", memory: 512Mi }
+          readinessProbe: { httpGet: { path: /readyz, port: 8000 }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /healthz, port: 8000 }, periodSeconds: 10 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: awp-worker, namespace: awp }
+spec:
+  replicas: 3
+  selector: { matchLabels: { app: awp-worker } }
+  template:
+    metadata: { labels: { app: awp-worker } }
+    spec:
+      # Runs are checkpointed after every step, so a killed worker loses at most the
+      # in-flight step; the grace period lets most steps finish cleanly.
+      terminationGracePeriodSeconds: 90
+      securityContext: { runAsNonRoot: true }
+      containers:
+        - name: worker
+          image: ghcr.io/saketodin/agent-workflow-platform:latest
+          command: ["python", "-m", "app.worker"]
+          envFrom: [{ configMapRef: { name: awp-config } }, { secretRef: { name: awp-secrets } }]
+          resources:
+            requests: { cpu: 250m, memory: 384Mi }
+            limits: { cpu: "1", memory: 768Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: awp-api, namespace: awp }
+spec:
+  selector: { app: awp-api }
+  ports: [{ port: 80, targetPort: 8000 }]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: awp-api, namespace: awp }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: awp-api }
+  minReplicas: 3
+  maxReplicas: 20
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 65 } }
+---
+# Workers are I/O-bound (waiting on the LLM), so CPU is a poor scaling signal. In
+# production scale them on queue depth (KEDA redis-streams scaler on awp:runs:jobs).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: awp-api, namespace: awp }
+spec:
+  minAvailable: 2
+  selector: { matchLabels: { app: awp-api } }
