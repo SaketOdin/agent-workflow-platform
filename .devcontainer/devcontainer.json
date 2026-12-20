@@ -9,6 +9,9 @@
     5432,
     6379
   ],
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
   "containerEnv": {
     "AWP_INTEGRATION": "1",
     "AWP_DATABASE_URL": "postgresql://awp:awp@localhost:5432/awp",
