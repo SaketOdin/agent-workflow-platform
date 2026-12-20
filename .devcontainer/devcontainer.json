@@ -1,0 +1,27 @@
+{
+  "name": "agent-workflow-platform",
+  "dockerComposeFile": "compose.yaml",
+  "service": "app",
+  "workspaceFolder": "/workspace",
+  "shutdownAction": "stopCompose",
+  "forwardPorts": [
+    8000,
+    5432,
+    6379
+  ],
+  "containerEnv": {
+    "AWP_INTEGRATION": "1",
+    "AWP_DATABASE_URL": "postgresql://awp:awp@localhost:5432/awp",
+    "AWP_REDIS_URL": "redis://localhost:6379/15"
+  },
+  "postCreateCommand": "pip install -e \".[dev]\"",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "charliermarsh.ruff",
+        "ms-python.mypy-type-checker"
+      ]
+    }
+  }
+}
